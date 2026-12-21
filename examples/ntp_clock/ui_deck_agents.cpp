@@ -32,6 +32,9 @@
 #define THUMB_MIN_H   10
 #define HAT_OPA       LV_OPA_60
 #define BEAT_MS       100   // every tile steps on one beat: one full-screen flush
+#define HOLD_MS       1200  // after LVGL's 400 ms long press, so 1.6 s total
+#define HOLD_SCRIM    LV_OPA_70
+#define HOLD_FILL     LV_OPA_60
 #define AGENT_ORANGE  lv_color_hex(0xD97757)
 
 static const uint32_t HAT_TINTS[] = {0x4ADE80, 0x60A5FA, 0xF472B6, 0xFBBF24, 0xA78BFA, 0xF87171, 0x2DD4BF, 0xF2F4F7};
@@ -63,6 +66,8 @@ struct AgentWidget {
     lv_obj_t  *msg;
     lv_obj_t  *pill;
     lv_obj_t  *thumb;
+    lv_obj_t  *hold;
+    lv_obj_t  *hold_fill;
     int        cols, rows, tw, th;
     lv_coord_t box_h, text_x, text_w, text_y;
     int        total;
@@ -89,6 +94,8 @@ static bool         snap_ok;
 static uint32_t     seen_beat = UINT32_MAX;
 static AgentTile   *pressed_tile;
 static char         pressed_id[DECK_CLAUDE_ID_MAX];  // rows can re-sort while a finger is down
+static bool         holding;
+static uint32_t     hold_start;
 
 static bool         agents_dirty = true;
 static uint32_t     seen_version;
@@ -253,6 +260,59 @@ static void tile_show_frame(AgentTile *tl)
     set_shown(tl->hat, hat != NULL);
 }
 
+static AgentWidget *widget_of(const AgentTile *tl)
+{
+    for (int i = 0; i < widget_count; i++) {
+        AgentWidget *aw = &agents->w[i];
+        if (tl >= aw->tile && tl < aw->tile + DECK_CLAUDE_MAX_SESSIONS) {
+            return aw;
+        }
+    }
+    return NULL;
+}
+
+static int row_of(const char *id)
+{
+    for (int i = 0; snap_ok && i < agents->snap.count && i < DECK_CLAUDE_MAX_SESSIONS; i++) {
+        if (strcmp(agents->snap.s[i].id, id) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void hold_end(AgentWidget *aw)
+{
+    holding = false;
+    if (aw) {
+        set_shown(aw->hold, false);
+    }
+}
+
+static void hold_step(AgentWidget *aw)
+{
+    lv_indev_t *in  = lv_indev_get_act();
+    int         row = row_of(pressed_id);
+    bool        ok  = aw && row >= 0 && row < aw->shown && deck_net_ready() && !(in && lv_indev_get_scroll_obj(in));
+    const DeckClaudeSession *s = ok ? deck_claude_tap_target(&agents->snap, pressed_id, true) : NULL;
+    if (!s) {
+        hold_end(aw);
+        return;
+    }
+    uint32_t held = lv_tick_elaps(hold_start);
+    if (held >= HOLD_MS) {
+        deck_net_claude_action(s->id, "", DCA_INTERRUPT);
+        hold_end(aw);
+        return;
+    }
+    lv_area_t t, b;
+    lv_obj_get_coords(aw->tile[row].obj, &t);
+    lv_obj_get_coords(aw->box, &b);
+    lv_obj_set_pos(aw->hold, t.x1 - b.x1 + TILE_INSET, t.y1 - b.y1 + TILE_INSET);
+    lv_obj_set_width(aw->hold_fill, (lv_coord_t)((int32_t)(aw->tw - 2 * TILE_INSET) * held / HOLD_MS));
+    set_shown(aw->hold, true);
+}
+
 static void tile_cb(lv_event_t *e)
 {
     AgentTile      *tl   = (AgentTile *)lv_event_get_user_data(e);
@@ -261,15 +321,26 @@ static void tile_cb(lv_event_t *e)
         bool ok = snap_ok && tl->idx < agents->snap.count;
         deck_claude_copy(pressed_id, sizeof(pressed_id), ok ? agents->snap.s[tl->idx].id : "");
         pressed_tile = tl;
+        holding      = false;
         return;
     }
-    if (tl != pressed_tile || !deck_net_ready() || !snap_ok) {
+    if (tl != pressed_tile) {
         return;
     }
-    bool interrupt = code == LV_EVENT_LONG_PRESSED;
-    const DeckClaudeSession *s = deck_claude_tap_target(&agents->snap, pressed_id, interrupt);
-    if (s) {
-        deck_net_claude_action(s->id, "", interrupt ? DCA_INTERRUPT : DCA_FOCUS);
+    AgentWidget *aw = widget_of(tl);
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        hold_end(aw);
+    } else if (code == LV_EVENT_LONG_PRESSED) {
+        holding    = true;
+        hold_start = lv_tick_get();
+        hold_step(aw);
+    } else if (code == LV_EVENT_PRESSING && holding) {
+        hold_step(aw);
+    } else if (code == LV_EVENT_SHORT_CLICKED && deck_net_ready() && snap_ok) {
+        const DeckClaudeSession *s = deck_claude_tap_target(&agents->snap, pressed_id, false);
+        if (s) {
+            deck_net_claude_action(s->id, "", DCA_FOCUS);
+        }
     }
 }
 
@@ -301,6 +372,9 @@ static void tile_create(AgentWidget *aw, int i)
     lv_obj_add_event_cb(o, tile_cb, LV_EVENT_PRESSED, tl);
     lv_obj_add_event_cb(o, tile_cb, LV_EVENT_SHORT_CLICKED, tl);
     lv_obj_add_event_cb(o, tile_cb, LV_EVENT_LONG_PRESSED, tl);
+    lv_obj_add_event_cb(o, tile_cb, LV_EVENT_PRESSING, tl);
+    lv_obj_add_event_cb(o, tile_cb, LV_EVENT_RELEASED, tl);
+    lv_obj_add_event_cb(o, tile_cb, LV_EVENT_PRESS_LOST, tl);
     tl->obj = o;
 
     tl->deco = lv_obj_create(o);
@@ -308,7 +382,6 @@ static void tile_create(AgentWidget *aw, int i)
     no_click(tl->deco);
     lv_obj_set_style_radius(tl->deco, TILE_RADIUS, 0);
     lv_obj_set_style_border_color(tl->deco, AGENT_ORANGE, 0);
-    lv_obj_set_style_border_side(tl->deco, (lv_border_side_t)(LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_LEFT), 0);
     lv_obj_set_style_bg_img_tiled(tl->deco, true, 0);
     lv_obj_add_flag(tl->deco, LV_OBJ_FLAG_HIDDEN);
 
@@ -349,22 +422,32 @@ static void deco_set(AgentWidget *aw, AgentTile *tl, uint8_t state)
         lv_obj_set_style_border_width(d, 0, 0);
         lv_obj_set_style_bg_img_src(d, &agents->stripe, 0);
     } else if (state == DCS_WORKING || state == DCS_PERMISSION) {
+        bool full = state == DCS_PERMISSION;
         lv_obj_set_pos(d, TILE_INSET, TILE_INSET);
-        lv_obj_set_size(d, ACCENT_SIZE, ACCENT_SIZE);
+        lv_obj_set_size(d, full ? aw->tw - 2 * TILE_INSET : ACCENT_SIZE, full ? aw->th - 2 * TILE_INSET : ACCENT_SIZE);
+        lv_obj_set_style_border_side(d, full ? LV_BORDER_SIDE_FULL : (lv_border_side_t)(LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_LEFT), 0);
         lv_obj_set_style_border_width(d, ACCENT_W, 0);
         lv_obj_set_style_bg_img_src(d, NULL, 0);
     }
     set_shown(d, state <= DCS_WAITING);
 }
 
+static bool fits(const char *text, lv_coord_t w)
+{
+    lv_point_t sz;
+    lv_txt_get_size(&sz, text, &ui_font_th_16, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return sz.x <= w;
+}
+
 static void status_set(AgentWidget *aw, AgentTile *tl, const DeckClaudeSession *s, uint32_t now)
 {
     char buf[48];
     deck_claude_agent_status(s, now, " · ", buf, sizeof(buf));
-    lv_point_t sz;
-    lv_txt_get_size(&sz, buf, &ui_font_th_16, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    if (sz.x > aw->text_w) {
+    if (!fits(buf, aw->text_w)) {
         deck_claude_agent_status(s, now, "\n", buf, sizeof(buf));
+    }
+    if (!fits(buf, aw->text_w)) {
+        deck_claude_agent_status(s, 0, "\n", buf, sizeof(buf));  // a long tool name keeps its line; the age goes
     }
     set_text(tl->status, buf);
 }
@@ -524,7 +607,7 @@ static void widget_refresh(AgentWidget *aw, bool live, bool needy_new, uint32_t 
 static void widget_ages(AgentWidget *aw, uint32_t now)
 {
     for (int i = 0; i < aw->shown; i++) {
-        if (aw->tile[i].state == DCS_DONE) {
+        if (aw->tile[i].state != DCS_WORKING) {
             status_set(aw, &aw->tile[i], &agents->snap.s[i], now);
         }
     }
@@ -636,6 +719,23 @@ bool ui_agents_create(lv_obj_t *tile, const DeckWidget *w, const DeckAgentSprite
     lv_obj_set_style_bg_color(aw->thumb, COLOR_TEXT_DIM, 0);
     lv_obj_set_style_bg_opa(aw->thumb, LV_OPA_COVER, 0);
     lv_obj_add_flag(aw->thumb, LV_OBJ_FLAG_HIDDEN);
+
+    aw->hold = lv_obj_create(box);
+    ui_strip_obj(aw->hold);
+    no_click(aw->hold);
+    lv_obj_set_size(aw->hold, aw->tw - 2 * TILE_INSET, aw->th - 2 * TILE_INSET);
+    lv_obj_set_style_radius(aw->hold, TILE_RADIUS, 0);
+    lv_obj_set_style_bg_color(aw->hold, COLOR_BG, 0);
+    lv_obj_set_style_bg_opa(aw->hold, HOLD_SCRIM, 0);
+    lv_obj_add_flag(aw->hold, LV_OBJ_FLAG_HIDDEN);
+    aw->hold_fill = lv_obj_create(aw->hold);
+    ui_strip_obj(aw->hold_fill);
+    no_click(aw->hold_fill);
+    lv_obj_set_size(aw->hold_fill, 0, LV_PCT(100));
+    lv_obj_set_style_radius(aw->hold_fill, TILE_RADIUS, 0);
+    lv_obj_set_style_bg_color(aw->hold_fill, AGENT_ORANGE, 0);
+    lv_obj_set_style_bg_opa(aw->hold_fill, HOLD_FILL, 0);
+    lv_obj_center(child_label(aw->hold, COLOR_TEXT, "hold to stop"));
 
     agents_dirty = true;
     return true;

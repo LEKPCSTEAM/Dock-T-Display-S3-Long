@@ -373,8 +373,38 @@ void test_agent_status_lines() {
   TEST_ASSERT_EQUAL_STRING("permission \xC2\xB7 Edit", status(agent(DCS_PERMISSION, "Edit", -1)).c_str());
   TEST_ASSERT_EQUAL_STRING("permission \xC2\xB7 9p", status(agent(DCS_PERMISSION, "9p", -1)).c_str());
   TEST_ASSERT_EQUAL_STRING("permission", status(agent(DCS_PERMISSION, "", -1)).c_str());
-  TEST_ASSERT_EQUAL_STRING("hungry \xC2\xB7 feed me", status(agent(DCS_WAITING, "bash", 40)).c_str());
-  TEST_ASSERT_EQUAL_STRING("hungry\nfeed me", status(agent(DCS_WAITING, "", -1), 0, "\n").c_str());
+  TEST_ASSERT_EQUAL_STRING("waiting", status(agent(DCS_WAITING, "bash", 40)).c_str());
+  TEST_ASSERT_EQUAL_STRING("waiting", status(agent(DCS_WAITING, "", -1), 0, "\n").c_str());
+}
+
+void test_agent_status_needy_age() {
+  DeckClaudeSession w = agent(DCS_WAITING, "bash", 40);
+  w.since = 1000;
+  TEST_ASSERT_EQUAL_STRING("waiting \xC2\xB7 5m", status(w, 1300).c_str());
+  TEST_ASSERT_EQUAL_STRING("waiting\n5m", status(w, 1300, "\n").c_str());
+  TEST_ASSERT_EQUAL_STRING("waiting \xC2\xB7 now", status(w, 1010).c_str());
+  DeckClaudeSession p = agent(DCS_PERMISSION, "bash", 5);
+  p.since = 1000;
+  TEST_ASSERT_EQUAL_STRING("permission \xC2\xB7 Bash \xC2\xB7 3h", status(p, 1000 + 3 * 3600).c_str());
+  TEST_ASSERT_EQUAL_STRING("permission\nBash \xC2\xB7 3h", status(p, 1000 + 3 * 3600, "\n").c_str());
+  TEST_ASSERT_EQUAL_STRING("permission\nBash", status(p, 0, "\n").c_str());
+  p.tool[0] = 0;
+  TEST_ASSERT_EQUAL_STRING("permission \xC2\xB7 2d", status(p, 1000 + 2 * 86400).c_str());
+}
+
+void test_span_strings() {
+  char b[16];
+  TEST_ASSERT_EQUAL_UINT32(3, deck_claude_span(b, sizeof b, 1000, 1030));
+  TEST_ASSERT_EQUAL_STRING("now", b);
+  deck_claude_span(b, sizeof b, 1000, 1000 + 300);
+  TEST_ASSERT_EQUAL_STRING("5m", b);
+  deck_claude_span(b, sizeof b, 1000, 1000 + 3 * 3600);
+  TEST_ASSERT_EQUAL_STRING("3h", b);
+  deck_claude_span(b, sizeof b, 1000, 1000 + 2 * 86400);
+  TEST_ASSERT_EQUAL_STRING("2d", b);
+  strcpy(b, "x");
+  TEST_ASSERT_EQUAL_UINT32(0, deck_claude_span(b, sizeof b, 0, 1000));
+  TEST_ASSERT_EQUAL_STRING("", b);
 }
 
 void test_agent_status_done_age() {
@@ -394,7 +424,7 @@ void test_agent_status_small_buffer() {
   TEST_ASSERT_EQUAL_STRING("", b);
   DeckClaudeSession s = agent(DCS_WAITING, "", -1);
   deck_claude_agent_status(&s, 0, " \xC2\xB7 ", b, sizeof b);
-  TEST_ASSERT_EQUAL_STRING("hungr", b);
+  TEST_ASSERT_EQUAL_STRING("waiti", b);
 }
 
 static DeckAgentSprites sprites4() {
@@ -595,6 +625,8 @@ int main() {
   RUN_TEST(test_agents_grid);
   RUN_TEST(test_agent_status_lines);
   RUN_TEST(test_agent_status_done_age);
+  RUN_TEST(test_agent_status_needy_age);
+  RUN_TEST(test_span_strings);
   RUN_TEST(test_agent_status_small_buffer);
   RUN_TEST(test_agent_tag_fallback);
   RUN_TEST(test_agent_step_timing);

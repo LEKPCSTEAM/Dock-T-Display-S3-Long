@@ -58,6 +58,7 @@ int         deck_claude_state_from_name(const char *name);  // -1 if unknown
 const char *deck_claude_action_name(uint8_t action);        // "" if out of range
 void        deck_claude_copy(char *dst, size_t dst_len, const char *src);
 void        deck_claude_format_reset(uint32_t resets_at, uint32_t now, char *out, size_t len);
+size_t      deck_claude_span(char *out, size_t n, uint32_t since, uint32_t now);  // "5m"; "" and 0 when unknown
 size_t      deck_claude_age(char *out, size_t n, uint32_t since, uint32_t now);  // "" and 0 when unknown
 void        deck_claude_format_cost(int32_t cents, char *out, size_t len);
 bool        deck_claude_prompt_same(const DeckClaudePrompt *a, const DeckClaudePrompt *b);

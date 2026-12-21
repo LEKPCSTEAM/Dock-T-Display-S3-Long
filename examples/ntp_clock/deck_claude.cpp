@@ -169,17 +169,29 @@ void deck_claude_format_reset(uint32_t resets_at, uint32_t now, char *out, size_
   else snprintf(out, len, "%ud %uh", (unsigned)(d / 86400), (unsigned)((d % 86400) / 3600));
 }
 
-size_t deck_claude_age(char *out, size_t n, uint32_t since, uint32_t now) {
+static size_t written(int w, size_t n) {
+  return w < 0 ? 0 : ((size_t)w < n ? (size_t)w : n - 1);
+}
+
+size_t deck_claude_span(char *out, size_t n, uint32_t since, uint32_t now) {
   if (!out || !n) return 0;
   out[0] = 0;
   if (!now || !since || (uint64_t)since > (uint64_t)now + 60) return 0;
   const uint32_t d = since > now ? 0 : now - since;
   int w;
   if (d < 60) w = snprintf(out, n, "now");
-  else if (d < 3600) w = snprintf(out, n, "%um ago", (unsigned)(d / 60));
-  else if (d < 86400) w = snprintf(out, n, "%uh ago", (unsigned)(d / 3600));
-  else w = snprintf(out, n, "%ud ago", (unsigned)(d / 86400));
-  return w < 0 ? 0 : ((size_t)w < n ? (size_t)w : n - 1);
+  else if (d < 3600) w = snprintf(out, n, "%um", (unsigned)(d / 60));
+  else if (d < 86400) w = snprintf(out, n, "%uh", (unsigned)(d / 3600));
+  else w = snprintf(out, n, "%ud", (unsigned)(d / 86400));
+  return written(w, n);
+}
+
+size_t deck_claude_age(char *out, size_t n, uint32_t since, uint32_t now) {
+  if (!out || !n) return 0;
+  out[0] = 0;
+  char span[16];
+  if (!deck_claude_span(span, sizeof span, since, now)) return 0;
+  return written(strcmp(span, "now") == 0 ? snprintf(out, n, "now") : snprintf(out, n, "%s ago", span), n);
 }
 
 void deck_claude_format_cost(int32_t cents, char *out, size_t len) {
@@ -219,11 +231,14 @@ void deck_claude_agent_status(const DeckClaudeSession *s, uint32_t now, const ch
   case DCS_PERMISSION:
     deck_claude_copy(tool, sizeof tool, s->tool);
     if (tool[0] >= 'a' && tool[0] <= 'z') tool[0] = (char)(tool[0] - 'a' + 'A');
-    if (tool[0]) snprintf(out, n, "permission%s%s", sep, tool);
+    deck_claude_span(age, sizeof age, s->since, now);
+    if (tool[0] && age[0]) snprintf(out, n, "permission%s%s \xC2\xB7 %s", sep, tool, age);
+    else if (tool[0] || age[0]) snprintf(out, n, "permission%s%s", sep, tool[0] ? tool : age);
     else snprintf(out, n, "permission");
     break;
   case DCS_WAITING:
-    snprintf(out, n, "hungry%sfeed me", sep);
+    if (deck_claude_span(age, sizeof age, s->since, now)) snprintf(out, n, "waiting%s%s", sep, age);
+    else snprintf(out, n, "waiting");
     break;
   default:
     if (deck_claude_age(age, sizeof age, s->since, now)) snprintf(out, n, "done%s%s", sep, age);
