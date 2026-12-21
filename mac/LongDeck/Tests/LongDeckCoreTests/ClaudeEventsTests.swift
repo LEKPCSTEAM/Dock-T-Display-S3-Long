@@ -74,4 +74,16 @@ let sl1 = Data(#"{"session_id":"\#(claudeA)","cwd":"\#(claudeCwd)","model":{"id"
         #expect(v.sevenDay == nil)
         #expect(ClaudeStatusUpdate.decode(Data("x".utf8)) == nil)
     }
+
+    @Test func statusDecodeMeasuresContextAgainstFullWindow() throws {
+        let wire = Data(#"{"session_id":"A","context_window":{"total_input_tokens":250000,"total_output_tokens":900,"context_window_size":1000000,"current_usage":{"input_tokens":2,"output_tokens":900,"cache_creation_input_tokens":1998,"cache_read_input_tokens":248000},"used_percentage":62.5,"remaining_percentage":37.5}}"#.utf8)
+        let u = try #require(ClaudeStatusUpdate.decode(wire))
+        #expect(u.contextPct == 25)
+    }
+
+    @Test func statusDecodeLeavesContextUnknownBeforeFirstReply() throws {
+        let wire = Data(#"{"session_id":"A","context_window":{"total_input_tokens":0,"total_output_tokens":0,"context_window_size":1000000,"current_usage":null,"used_percentage":null,"remaining_percentage":null}}"#.utf8)
+        let u = try #require(ClaudeStatusUpdate.decode(wire))
+        #expect(u.contextPct == nil)
+    }
 }

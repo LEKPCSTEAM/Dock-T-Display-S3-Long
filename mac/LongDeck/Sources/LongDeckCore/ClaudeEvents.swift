@@ -81,7 +81,7 @@ public struct ClaudeStatusUpdate: Equatable, Sendable {
             sessionId: sessionId,
             model: (object["model"] as? [String: Any])?["display_name"] as? String,
             costUSD: number((object["cost"] as? [String: Any])?["total_cost_usd"]),
-            contextPct: number((object["context_window"] as? [String: Any])?["used_percentage"]),
+            contextPct: contextPercent(object["context_window"] as? [String: Any]),
             projectDir: (workspace?["project_dir"] as? String) ?? (workspace?["current_dir"] as? String)
                 ?? (object["cwd"] as? String),
             fiveHour: window(limits?["five_hour"]),
@@ -91,6 +91,16 @@ public struct ClaudeStatusUpdate: Equatable, Sendable {
     private static func number(_ value: Any?) -> Double? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
         return n.doubleValue
+    }
+
+    // used_percentage counts the auto-compact window since Claude Code 2.1.336
+    private static func contextPercent(_ window: [String: Any]?) -> Double? {
+        if window?["current_usage"] is [String: Any],
+           let tokens = number(window?["total_input_tokens"]),
+           let size = number(window?["context_window_size"]), size > 0 {
+            return tokens * 100 / size
+        }
+        return number(window?["used_percentage"])
     }
 
     private static func window(_ value: Any?) -> UsageWindow? {
