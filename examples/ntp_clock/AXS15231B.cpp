@@ -555,3 +555,93 @@ void lcd_sleep()
 {
     lcd_send_cmd(0x10, NULL, 0);
 }
+
+#define FRAME_W      TFT_HEIGHT
+#define FRAME_H      TFT_WIDTH
+#define STRIP_ROWS   32  // panel rows per DMA transaction; divides TFT_HEIGHT
+#define STRIP_BUFS   3
+#define STRIP_PX     (STRIP_ROWS * TFT_WIDTH)
+
+static TaskHandle_t            frame_task;
+static const uint16_t *volatile frame_src;
+static void (*frame_done)(void);
+static uint16_t               *strip_buf[STRIP_BUFS];
+static spi_transaction_ext_t   strip_trans[STRIP_BUFS];
+
+// Panel row y shows landscape column FRAME_W - 1 - y; panel column x is landscape row x.
+static void rotate_strip(const uint16_t *src, uint16_t *dst, int y0)
+{
+    const uint16_t *col = src + (FRAME_W - 1 - y0);
+    for (int x = 0; x < FRAME_H; x++) {
+        const uint16_t *s = col + x * FRAME_W;
+        uint16_t       *d = dst + x;
+        for (int j = 0; j < STRIP_ROWS; j++) {
+            d[j * FRAME_H] = s[-j];
+        }
+    }
+}
+
+static void wait_strip()
+{
+    spi_transaction_t *done;
+    ESP_ERROR_CHECK(spi_device_get_trans_result(spi, &done, portMAX_DELAY));
+}
+
+static void frame_task_fn(void *)
+{
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const uint16_t *src = frame_src;
+
+        // Whole-panel window: this controller mishandles partial row windows.
+        lcd_address_set(0, 0, TFT_WIDTH - 1, TFT_HEIGHT - 1);
+        TFT_CS_L;
+        int in_flight = 0;
+        for (int k = 0; k < TFT_HEIGHT / STRIP_ROWS; k++) {
+            int b = k % STRIP_BUFS;
+            if (in_flight == STRIP_BUFS) {
+                wait_strip();
+                in_flight--;
+            }
+            rotate_strip(src, strip_buf[b], k * STRIP_ROWS);
+
+            spi_transaction_ext_t *t = &strip_trans[b];
+            memset(t, 0, sizeof(*t));
+            if (k == 0) {
+                t->base.flags = SPI_TRANS_MODE_QIO;
+                t->base.cmd   = 0x32;
+                t->base.addr  = 0x002C00;
+            } else {
+                // CS stays low, so later strips continue the same RAMWR.
+                t->base.flags = SPI_TRANS_MODE_QIO | SPI_TRANS_VARIABLE_CMD | SPI_TRANS_VARIABLE_ADDR |
+                                SPI_TRANS_VARIABLE_DUMMY;
+            }
+            t->base.tx_buffer = strip_buf[b];
+            t->base.length    = STRIP_PX * 16;
+            ESP_ERROR_CHECK(spi_device_queue_trans(spi, &t->base, portMAX_DELAY));
+            in_flight++;
+        }
+        while (in_flight--) {
+            wait_strip();
+        }
+        TFT_CS_H;
+        frame_done();
+    }
+}
+
+void lcd_frame_stream_begin(void (*done_cb)(void))
+{
+    frame_done = done_cb;
+    for (int i = 0; i < STRIP_BUFS; i++) {
+        strip_buf[i] = (uint16_t *)heap_caps_malloc(STRIP_PX * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        assert(strip_buf[i]);
+    }
+    // Core 0 so rotation and DMA overlap LVGL rendering on core 1.
+    xTaskCreatePinnedToCore(frame_task_fn, "lcd_frame", 3072, NULL, 5, &frame_task, 0);
+}
+
+void lcd_frame_stream_push(const uint16_t *frame)
+{
+    frame_src = frame;
+    xTaskNotifyGive(frame_task);
+}

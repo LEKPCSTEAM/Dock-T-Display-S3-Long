@@ -15,25 +15,20 @@
 #define TOUCH_PRESS_READS    3
 #define TOUCH_RELEASE_READS  2
 
-extern uint32_t transfer_num;
-extern size_t   lcd_PushColors_len;
-
 static lv_disp_draw_buf_t draw_buf;
 static bool               touch_is_axs = false;
 
-static void disp_flush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *color_p)
+static lv_disp_drv_t disp_drv;
+
+static void disp_flush_done()
 {
-    uint32_t w = area->x2 - area->x1 + 1;
-    uint32_t h = area->y2 - area->y1 + 1;
-    while (get_lcd_spi_dma_write()) {
-        lcd_PushColors(0, 0, 0, 0, NULL);
-    }
-    // lv_disp_flush_ready() is called from the DMA-done ISR in AXS15231B.cpp.
-    lcd_PushColors(area->x1, area->y1, w, h, (uint16_t *)&color_p->full);
-    // Low-heap guard queued nothing; drop the chunk instead of hanging LVGL.
-    if (!get_lcd_spi_dma_write()) {
-        lv_disp_flush_ready(disp);
-    }
+    lv_disp_flush_ready(&disp_drv);
+}
+
+// full_refresh: every call carries the whole landscape frame.
+static void disp_flush(lv_disp_drv_t *, const lv_area_t *, lv_color_t *color_p)
+{
+    lcd_frame_stream_push(&color_p->full);
 }
 
 static bool i2c_probe(uint8_t addr)
@@ -108,16 +103,16 @@ static void lvgl_begin()
         delay(1000);
     }
     lv_disp_draw_buf_init(&draw_buf, bf1, bf2, px);
+    lcd_frame_stream_begin(disp_flush_done);
 
-    static lv_disp_drv_t disp_drv;
     lv_disp_drv_init(&disp_drv);
     disp_drv.hor_res      = EXAMPLE_LCD_H_RES;
     disp_drv.ver_res      = EXAMPLE_LCD_V_RES;
     disp_drv.flush_cb     = disp_flush;
     disp_drv.draw_buf     = &draw_buf;
-    disp_drv.sw_rotate    = 1;  // panel is 180x640 portrait, UI is landscape
+    // UI is landscape; the frame stream rotates it onto the 180x640 panel.
     disp_drv.rotated      = LV_DISP_ROT_90;
-    disp_drv.full_refresh = 1;  // required by the QSPI driver with sw_rotate
+    disp_drv.full_refresh = 1;
     lv_disp_drv_register(&disp_drv);
 
     static lv_indev_drv_t indev_drv;
@@ -125,16 +120,6 @@ static void lvgl_begin()
     indev_drv.type    = LV_INDEV_TYPE_POINTER;
     indev_drv.read_cb = touch_read;
     lv_indev_drv_register(&indev_drv);
-}
-
-static void lvgl_service()
-{
-    if (transfer_num <= 0 && lcd_PushColors_len <= 0) {
-        lv_timer_handler();
-    }
-    if (transfer_num <= 1 && lcd_PushColors_len > 0) {
-        lcd_PushColors(0, 0, 0, 0, NULL);
-    }
 }
 
 static void button_service()
@@ -194,7 +179,7 @@ void setup()
 
 void loop()
 {
-    lvgl_service();
+    lv_timer_handler();
     button_service();
     delay(1);
 }

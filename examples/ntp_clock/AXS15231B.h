@@ -58,3 +58,7 @@ void lcd_PushColors(uint16_t *data, uint32_t len);
 void lcd_sleep();
 
 bool get_lcd_spi_dma_write(void);
+
+// Landscape frame: TFT_HEIGHT x TFT_WIDTH RGB565, rotated onto the panel on core 0.
+void lcd_frame_stream_begin(void (*done_cb)(void));
+void lcd_frame_stream_push(const uint16_t *frame);
